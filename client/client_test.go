@@ -143,3 +143,41 @@ func TestConcurrentRequestsReadTokenSafely(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestAPIErrorIncludesResponseDetails(t *testing.T) {
+	cases := map[string]struct {
+		body string
+		want string
+	}{
+		"storagegrid error body": {
+			body: `{"code":422,"status":"error","message":{"text":"The request contains invalid values"},"errors":[{"field":"name","text":"must be at most 64 characters"}]}`,
+			want: "API error: 422 Unprocessable Entity (code: 422): The request contains invalid values (name: must be at most 64 characters)",
+		},
+		"non-json body": {
+			body: "upstream unavailable\n",
+			want: "API error: 422 Unprocessable Entity (code: 422): upstream unavailable",
+		},
+		"empty body": {
+			body: "",
+			want: "API error: 422 Unprocessable Entity (code: 422)",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+
+			c, err := newClient(WithEndpoint(srv.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.DoUnparsed(context.Background(), http.MethodPost, "/authorize", nil)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
