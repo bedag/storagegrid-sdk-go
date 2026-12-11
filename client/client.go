@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -189,10 +190,43 @@ func (c *Client) DoUnparsed(ctx context.Context, method string, path string, bod
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, (fmt.Errorf("API error: %s (code: %d)", resp.Status, resp.StatusCode))
+		defer resp.Body.Close()
+		msg := fmt.Sprintf("API error: %s (code: %d)", resp.Status, resp.StatusCode)
+		if detail := errorDetail(resp.Body); detail != "" {
+			msg += ": " + detail
+		}
+		return nil, errors.New(msg)
 	}
 
 	return resp, nil
+}
+
+// errorDetail extracts the reason StorageGRID gives in an error response body,
+// falling back to the raw body when it is not the documented JSON format.
+func errorDetail(body io.Reader) string {
+	raw, _ := io.ReadAll(io.LimitReader(body, 4096))
+	var parsed struct {
+		Message struct {
+			Text string `json:"text"`
+		} `json:"message"`
+		Errors []struct {
+			Field string `json:"field"`
+			Text  string `json:"text"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil || parsed.Message.Text == "" {
+		return strings.TrimSpace(string(raw))
+	}
+
+	detail := parsed.Message.Text
+	for _, e := range parsed.Errors {
+		if e.Field != "" {
+			detail += fmt.Sprintf(" (%s: %s)", e.Field, e.Text)
+		} else if e.Text != "" {
+			detail += fmt.Sprintf(" (%s)", e.Text)
+		}
+	}
+	return detail
 }
 
 func (c *Client) DoParsed(ctx context.Context, method string, path string, body interface{}, output interface{}) error {
