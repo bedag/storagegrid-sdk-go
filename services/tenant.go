@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 
 	"github.com/bedag/storagegrid-sdk-go/models"
 )
@@ -9,6 +11,8 @@ import (
 const (
 	tenantEndpoint        string = "/grid/accounts"
 	accountsCacheEndpoint string = "/grid/accounts-cache"
+	// tenantPageSize is how many tenants List asks for per request; the grid returns 25 without a limit.
+	tenantPageSize = 100
 )
 
 // TenantServiceInterface defines the contract for tenant service operations
@@ -31,17 +35,33 @@ func NewTenantService(client HTTPClient) *TenantService {
 	return &TenantService{client: client}
 }
 
+// List returns every tenant on the grid. The grid pages /grid/accounts, so List follows the
+// marker (the last ID of the previous page) until a page comes back empty.
 func (s *TenantService) List(ctx context.Context) (*[]models.Tenant, error) {
-	response := models.Response{}
-	response.Data = &[]models.Tenant{}
-	err := s.client.DoParsed(ctx, "GET", tenantEndpoint, nil, &response)
-	if err != nil {
-		return nil, err
+	tenants := []models.Tenant{}
+	marker := ""
+	for {
+		path := fmt.Sprintf("%s?limit=%d", tenantEndpoint, tenantPageSize)
+		if marker != "" {
+			path += "&marker=" + url.QueryEscape(marker)
+		}
+
+		page := []models.Tenant{}
+		response := models.Response{Data: &page}
+		if err := s.client.DoParsed(ctx, "GET", path, nil, &response); err != nil {
+			return nil, err
+		}
+		if len(page) == 0 {
+			return &tenants, nil
+		}
+
+		last := page[len(page)-1].Id
+		if last == marker {
+			return nil, fmt.Errorf("listing tenants: the grid returned the same page again after marker %s", marker)
+		}
+		tenants = append(tenants, page...)
+		marker = last
 	}
-
-	tenants := response.Data.(*[]models.Tenant)
-
-	return tenants, nil
 }
 
 func (s *TenantService) GetById(ctx context.Context, id string) (*models.Tenant, error) {
